@@ -1,4 +1,5 @@
 
+
 """
 @Author: Yue Wang (base), gated-DGCNN + ECT complexity injection added
 @File: main_combined.py
@@ -387,7 +388,7 @@ if __name__ == "__main__":
     parser.add_argument('--node_lambda_init', type=float, default=0.5)
     parser.add_argument('--edge_lambda_init', type=float, default=1.0)
     parser.add_argument('--complexity_method', type=str, default='entropy',
-                        choices=['variance_auc', 'l2_norm', 'max_variance', 'entropy'],
+                        choices=['variance_auc', 'l2_norm', 'max_variance', 'entropy', 'combined_mean'],
                         help='[unused for now] the dataset already returns a reduced (B, N) score')
     parser.add_argument('--num_thetas', type=int, default=64, metavar='N',
                         help='[unused for now] see --complexity_method')

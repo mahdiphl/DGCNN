@@ -1,4 +1,5 @@
 
+
 #!/usr/bin/env python
 """
 @Author: Yue Wang (base), gated-DGCNN + ECT complexity injection added
@@ -376,7 +377,7 @@ if __name__ == "__main__":
                         help='apply the gate at every EdgeConv block instead of just the first '
                              '(cls: 4 blocks, seg: 3 blocks)')
     parser.add_argument('--complexity_method', type=str, default='entropy',
-                        choices=['variance_auc', 'l2_norm', 'max_variance', 'entropy'],
+                        choices=['variance_auc', 'l2_norm', 'max_variance', 'entropy', 'combined_mean'],
                         help='[unused for now] the dataset already returns a reduced (B, N) score')
     parser.add_argument('--num_thetas', type=int, default=64, metavar='N',
                         help='[unused for now] see --complexity_method')

@@ -96,6 +96,21 @@ def compute_complexity(ect_flat, num_thetas, method="variance_auc"):
         arr = np.abs(to_numpy(ect_flat)) + 1e-8
         arr = arr / arr.sum(axis=1, keepdims=True)
         scores = -(arr * np.log(arr)).sum(axis=1)
+        
+    elif method == "combined_mean":
+        # entropy
+        arr = np.abs(to_numpy(ect_flat)) + 1e-8
+        arr = arr / arr.sum(axis=1, keepdims=True)
+        ent = -(arr * np.log(arr)).sum(axis=1)
+        # variance_auc
+        var_auc = ect_3d.var(axis=2).mean(axis=1)
+        # l2_norm
+        l2 = np.linalg.norm(to_numpy(ect_flat), axis=1)
+
+        def _mm(x):
+            return (x - x.min()) / (x.max() - x.min() + 1e-10)
+
+        scores = np.average(np.stack([_mm(ent), _mm(var_auc), _mm(l2)]), axis=0)
 
     else:
         raise ValueError(f"Unknown method: {method}")
