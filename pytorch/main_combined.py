@@ -1,5 +1,4 @@
 
-
 """
 @Author: Yue Wang (base), gated-DGCNN + ECT complexity injection added
 @File: main_combined.py
@@ -260,9 +259,11 @@ def make_model(args, device):
 
 
 def train(args, io):
-    train_loader = DataLoader(get_dataset(args.dataset, 'train', args.num_points, args.complexity_method, args.donut_fraction), num_workers=8,
+    train_loader = DataLoader(get_dataset(args.dataset, 'train', args.num_points, args.complexity_method,
+                                          args.donut_fraction, args.num_thetas), num_workers=8,
                               batch_size=args.batch_size, shuffle=True, drop_last=True)
-    test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method, args.donut_fraction), num_workers=8,
+    test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
+                                         args.donut_fraction, args.num_thetas), num_workers=8,
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -307,7 +308,8 @@ def train(args, io):
 
 
 def test(args, io):
-    test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method, args.donut_fraction),
+    test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
+                                         args.donut_fraction, args.num_thetas),
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -389,9 +391,9 @@ if __name__ == "__main__":
     parser.add_argument('--edge_lambda_init', type=float, default=1.0)
     parser.add_argument('--complexity_method', type=str, default='entropy',
                         choices=['variance_auc', 'l2_norm', 'max_variance', 'entropy', 'combined_mean'],
-                        help='[unused for now] the dataset already returns a reduced (B, N) score')
+                        help='how the ECT is reduced to a per-point complexity score in [0, 1]')
     parser.add_argument('--num_thetas', type=int, default=64, metavar='N',
-                        help='[unused for now] see --complexity_method')
+                        help='number of ECT directions (thetas) used when computing the complexity score')
 
     args = parser.parse_args()
 

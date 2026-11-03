@@ -1,3 +1,4 @@
+
 """
 ECT Scalar Complexity Visualization for Point Cloud Datasets (ModelNet40/ShapeNet)
 ===================================================================================
@@ -79,6 +80,12 @@ def compute_complexity(ect_flat, num_thetas, method="variance_auc"):
     'max_variance'  : peak directional variance
     'entropy'       : Shannon entropy of |ECT| values (normalized)
     """
+    n_cols = to_numpy(ect_flat).shape[1]
+    if n_cols != num_thetas ** 2:
+        raise ValueError(
+            f"ECT has {n_cols} columns but num_thetas={num_thetas} implies "
+            f"{num_thetas ** 2}: compute_local_ect must be called with the same "
+            f"NUM_THETAS that is passed to compute_complexity.")
     ect_3d = reshape_ect(ect_flat, num_thetas)         # (N, T, T)
 
     if method == "variance_auc":

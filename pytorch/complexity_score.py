@@ -1,4 +1,5 @@
 
+
 import importlib
 import local_ect
 importlib.reload(local_ect)
@@ -32,10 +33,11 @@ from visualize_ect_complexity import (
 )
 
 
-def compute_complexity_score(data, method='entropy'):
+def compute_complexity_score(data, method='entropy', num_thetas=64):
     #data = Data(pos=xyz)
     data = ect_transform(data)
-    ect = compute_local_ect(data, radius=1, ECT_TYPE='points')
-    complexity = compute_complexity(ect, num_thetas=64, method=method)
+    # NUM_THETAS must match the num_thetas used in compute_complexity below:
+    # the flat ECT has num_thetas**2 columns (num_thetas directions x num_thetas thresholds)
+    ect = compute_local_ect(data, radius=1, ECT_TYPE='points', NUM_THETAS=num_thetas)
+    complexity = compute_complexity(ect, num_thetas=num_thetas, method=method)
     return complexity
-
