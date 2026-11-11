@@ -1,22 +1,18 @@
 
+import torch
+from functools import lru_cache
+from torch_geometric.transforms import Compose, KNNGraph, NormalizeScale
 
-import importlib
-import local_ect
-importlib.reload(local_ect)
-from local_ect import compute_local_ect
-from torch_geometric.transforms import (
-    Compose,
-    SamplePoints,
-    KNNGraph,
-    NormalizeScale,
-)
-from torch_geometric.data import Data
+from local_ect import compute_local_ect, fibonacci_directions
+from visualize_ect_complexity import compute_complexity
+
 
 class PosToX:
     def __call__(self, data):
         data.x = data.pos
-        del(data.pos)
+        del data.pos
         return data
+
 
 ect_transform = Compose([
     KNNGraph(k=5),
@@ -25,19 +21,27 @@ ect_transform = Compose([
 ])
 
 
-from visualize_ect_complexity import (
-    to_numpy, reshape_ect, compute_complexity,
-    fig_complexity_3d, fig_complexity_multiview,
-    supp_ect_heatmaps, supp_complexity_histogram,
-    make_dirs, MANUSCRIPT_DIR, SUPP_DIR
-)
+@lru_cache(maxsize=None)
+def _directions(num_thetas):
+    return fibonacci_directions(num_thetas)
 
 
-def compute_complexity_score(data, method='entropy', num_thetas=64):
-    #data = Data(pos=xyz)
+def compute_complexity_score(data, method='entropy', num_thetas=64,
+                             num_steps=None, scales=(1,)):
+    """
+    One complexity score per point and scale, each min-max normalised over the shape.
+
+    scales : hop radii of the patches, e.g. (1,) or (1, 2).
+    Returns (N,) for a single scale (backward compatible) and (N, L) otherwise.
+    All scales share the same fixed directions.
+    """
     data = ect_transform(data)
-    # NUM_THETAS must match the num_thetas used in compute_complexity below:
-    # the flat ECT has num_thetas**2 columns (num_thetas directions x num_thetas thresholds)
-    ect = compute_local_ect(data, radius=1, ECT_TYPE='points', NUM_THETAS=num_thetas)
-    complexity = compute_complexity(ect, num_thetas=num_thetas, method=method)
-    return complexity
+    v = _directions(num_thetas)
+    cols = []
+    for r in scales:
+        ect = compute_local_ect(data, radius=int(r), ECT_TYPE='points',
+                                NUM_THETAS=num_thetas, NUM_STEPS=num_steps, v=v)
+        s = compute_complexity(ect, num_thetas=num_thetas, method=method,
+                               num_steps=num_steps)               # numpy (N,)
+        cols.append(torch.from_numpy(s).float())
+    return cols[0] if len(cols) == 1 else torch.stack(cols, dim=1)

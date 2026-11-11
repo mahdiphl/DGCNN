@@ -77,11 +77,19 @@ def get_lambda(args, model):
     """
     if args.gate_type == 'none':
         return None
-    return model.module.lambdas or None
+    m = getattr(model, 'module', model)
+    out = dict(m.lambdas or {})
+    red = getattr(m, 'reducer', None)              # mix mode: also log the scale weights
+    if red is not None and red.alphas is not None:
+        out['alpha'] = red.alphas
+    return out or None
 
 
 def lam_str(lams, prec=4):
-    return ' '.join('%s=%.*f' % (k, prec, v) for k, v in lams.items())
+    return ' '.join(
+        '%s=[%s]' % (k, ','.join('%.*f' % (min(prec, 3), a) for a in v)) if isinstance(v, list)
+        else '%s=%.*f' % (k, prec, v)
+        for k, v in lams.items())
 
 
 # ---------------------------------------------------------------------------
@@ -255,15 +263,19 @@ def make_model(args, device):
                        edge_gate_all=args.edge_gate_all,
                        edge_mode=args.edge_mode,
                        node_lambda_init=args.node_lambda_init,
-                       edge_lambda_init=args.edge_lambda_init).to(device)
+                       edge_lambda_init=args.edge_lambda_init,
+                       num_scales=len(args.scales),
+                       scale_mode=args.scale_mode).to(device)
 
 
 def train(args, io):
     train_loader = DataLoader(get_dataset(args.dataset, 'train', args.num_points, args.complexity_method,
-                                          args.donut_fraction, args.num_thetas), num_workers=8,
+                                          args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)), num_workers=8,
                               batch_size=args.batch_size, shuffle=True, drop_last=True)
     test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
-                                         args.donut_fraction, args.num_thetas), num_workers=8,
+                                         args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)), num_workers=8,
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -309,7 +321,8 @@ def train(args, io):
 
 def test(args, io):
     test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
-                                         args.donut_fraction, args.num_thetas),
+                                         args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)),
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -394,8 +407,21 @@ if __name__ == "__main__":
                         help='how the ECT is reduced to a per-point complexity score in [0, 1]')
     parser.add_argument('--num_thetas', type=int, default=64, metavar='N',
                         help='number of ECT directions (thetas) used when computing the complexity score')
+    parser.add_argument('--num_steps', type=int, default=None, metavar='N',
+                        help='number of ECT thresholds (default: same as --num_thetas)')
+    # --- multi-scale ECS ---
+    parser.add_argument('--scales', type=int, nargs='+', default=[1],
+                        help='hop radii of the ECS patches, e.g. "--scales 1 2"')
+    parser.add_argument('--scale_mode', type=str, default='single', choices=['single', 'mix', 'diff'],
+                        help="how the per-scale scores are reduced to one gate score: first scale, "
+                             "learned convex mix, or cross-scale difference")
 
     args = parser.parse_args()
+
+    if args.scale_mode == 'mix' and len(args.scales) < 2:
+        parser.error("--scale_mode mix needs at least two --scales")
+    if args.scale_mode == 'diff' and len(args.scales) != 2:
+        parser.error("--scale_mode diff needs exactly two --scales")
 
     # task <-> dataset consistency
     if args.task == 'seg' and args.dataset != 'shapenetpart':

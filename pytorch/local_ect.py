@@ -1,62 +1,73 @@
-
-
+import math
 import torch
 from torch_geometric.data import Batch, Data
-from torch_geometric.datasets import Planetoid, HeterophilousGraphDataset, Amazon, Reddit, WebKB, WikipediaNetwork, Actor, LINKXDataset, WikiCS, Coauthor
-import numpy as np
 from torch_geometric.utils import k_hop_subgraph
-from matplotlib import pyplot
 
 from layers.ect import EctLayer
 from layers.config import EctConfig
 
-from sklearn.preprocessing import LabelEncoder
-from sklearn.metrics import accuracy_score, roc_auc_score
-import xgboost as xgb
+
+def fibonacci_directions(m):
+    """Deterministic, near-uniform unit directions on S^2, shape (3, m)."""
+    i = torch.arange(m, dtype=torch.float32) + 0.5
+    phi = torch.acos(1 - 2 * i / m)
+    theta = math.pi * (1 + 5 ** 0.5) * i
+    return torch.stack([torch.cos(theta) * torch.sin(phi),
+                        torch.sin(theta) * torch.sin(phi),
+                        torch.cos(phi)])
 
 
 def compute_local_ect(dataset,
                       radius=1,
                       ECT_TYPE='points',
-                      NUM_THETAS = 64,
-                      DEVICE = 'cpu',
-                      subsample_size=None
-):
- 
+                      NUM_THETAS=64,
+                      NUM_STEPS=None,
+                      DEVICE='cpu',
+                      subsample_size=None,
+                      v=None,
+                      center=True,
+                      rescale=True,
+                      chunk=256):
+    """
+    Local ECT of the `radius`-hop patch of every node.
 
+    v        : (3, NUM_THETAS) fixed directions (default: Fibonacci sphere), so that
+               scores are deterministic and comparable across scales / shapes.
+    center   : subtract the patch centre node, removing absolute position.
+    rescale  : divide by the largest point norm in the patch so it fills [-1, 1]
+               (assumes EctConfig.R >= 1; check layers/config.py).
+    chunk    : patches per EctLayer call (bounds memory at radius >= 2).
+    Returns (n_nodes, NUM_STEPS * NUM_THETAS); axis layout after reshape is
+    (threshold, direction), as produced by layers/ect.py.
+    """
+    NUM_STEPS = NUM_STEPS or NUM_THETAS
     data = dataset
-    #data = dataset[1]
-    features = data.x
-    if subsample_size != None:
-        np.random.seed(42)
-        idx = np.random.choice(
-                     range(len(data.x)),
-                     replace=False,
-                     size=subsample_size,
-                 )
-
-        sub_nodes = np.array(range(len(data.x)))[idx]
+    X, E, N = data.x, data.edge_index, data.x.size(0)
+    if subsample_size is not None:
+        g = torch.Generator().manual_seed(42)
+        sub_nodes = torch.randperm(N, generator=g)[:subsample_size].tolist()
     else:
-        sub_nodes = np.array(range(len(data.x)))
+        sub_nodes = list(range(N))
 
-    batch = Batch.from_data_list(
-        [
-            Data(x=(data.x)[k_hop_subgraph(int(i), radius, data.edge_index, relabel_nodes=True)[0]],
-                 edge_index=k_hop_subgraph(int(i), radius, data.edge_index, relabel_nodes=True)[1])
-            for i in list(sub_nodes)
-        ]
-    ).to(DEVICE)
+    v = (fibonacci_directions(NUM_THETAS) if v is None else v).to(DEVICE)
 
-    CONFIG = EctConfig(num_thetas=NUM_THETAS, bump_steps=NUM_THETAS,
-                       normalized=False, device=DEVICE, num_features=features.shape[1], ect_type=ECT_TYPE)
+    patches = []
+    for i in sub_nodes:
+        subset, ei, _, _ = k_hop_subgraph(int(i), radius, E, relabel_nodes=True, num_nodes=N)
+        x = X[subset]
+        if center:
+            x = x - X[i]
+            if rescale:
+                x = x / (x.norm(dim=1).max() + 1e-8)
+        patches.append(Data(x=x, edge_index=ei))
 
-    ectlayer = EctLayer(config=CONFIG)
+    cfg = EctConfig(num_thetas=NUM_THETAS, bump_steps=NUM_STEPS, normalized=False,
+                    device=DEVICE, num_features=X.size(1), ect_type=ECT_TYPE)
+    layer = EctLayer(config=cfg, v=v)
 
-    ect = ectlayer(batch)
-    ect = ect.reshape(ect.shape[0], ect.shape[1] * ect.shape[2])
-    
-    return ect
-
-
-
-#################################################################################
+    outs = []
+    for a in range(0, len(patches), chunk):
+        batch = Batch.from_data_list(patches[a:a + chunk]).to(DEVICE)
+        ect = layer(batch)                                  # (n, steps, thetas)
+        outs.append(ect.reshape(ect.shape[0], -1).cpu())
+    return torch.cat(outs)

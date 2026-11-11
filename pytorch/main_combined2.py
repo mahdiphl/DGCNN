@@ -72,6 +72,13 @@ def get_complexity(args, ect_features, device):
     return ect_features.to(device).float()
 
 
+def fmt_stat(val, prec=4):
+    """Format a gate statistic: a float, or a list (scale weights of --scale_mode mix)."""
+    if isinstance(val, list):
+        return '[' + ','.join('%.3f' % a for a in val) + ']'
+    return '%.*f' % (prec, val)
+
+
 def get_gate_stats(args, model):
     """
     Gate statistics to log (empty dict if ungated):
@@ -90,6 +97,9 @@ def get_gate_stats(args, model):
     gm = getattr(m, 'last_gate_mean', None)
     if gm is not None:
         stats['gate'] = gm
+    red = getattr(m, 'reducer', None)               # mix mode: log the scale weights
+    if red is not None and red.alphas is not None:
+        stats['alpha'] = red.alphas
     return stats
 
 
@@ -222,7 +232,7 @@ def run_epoch(args, model, loader, device, opt=None, desc=''):
             if training:
                 postfix['lr'] = f'{opt.param_groups[0]["lr"]:.6f}'
                 for name, val in get_gate_stats(args, model).items():
-                    postfix[name] = f'{val:.4f}'
+                    postfix[name] = fmt_stat(val, 4)
             bar.set_postfix(**postfix)
 
     true_all = np.concatenate(true_all)
@@ -250,7 +260,7 @@ def fmt(tag, epoch, s, task, gate_stats=None):
             tag, epoch, s['loss'], tag.lower(), s['acc'], tag.lower(), s['avg_acc'],
             tag.lower(), s['miou'], tag.lower(), s['class_miou'])
     for name, val in (gate_stats or {}).items():
-        out += ', %s: %.6f' % (name, val)
+        out += ', %s: %s' % (name, fmt_stat(val, 6))
     return out
 
 
@@ -267,15 +277,19 @@ def make_model(args, device):
                        lambda_init=args.lambda_init,
                        nested_alpha=args.nested_alpha,
                        learned_nested_gate=args.learned_nested_gate,
-                       edge_on_extra=args.edge_on_extra).to(device)
+                       edge_on_extra=args.edge_on_extra,
+                       num_scales=len(args.scales),
+                       scale_mode=args.scale_mode).to(device)
 
 
 def train(args, io):
     train_loader = DataLoader(get_dataset(args.dataset, 'train', args.num_points, args.complexity_method,
-                                          args.donut_fraction, args.num_thetas), num_workers=8,
+                                          args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)), num_workers=8,
                               batch_size=args.batch_size, shuffle=True, drop_last=True)
     test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
-                                         args.donut_fraction, args.num_thetas), num_workers=8,
+                                         args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)), num_workers=8,
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -321,7 +335,8 @@ def train(args, io):
 
 def test(args, io):
     test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
-                                         args.donut_fraction, args.num_thetas),
+                                         args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)),
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -417,8 +432,21 @@ if __name__ == "__main__":
                         help='how the ECT is reduced to a per-point complexity score in [0, 1]')
     parser.add_argument('--num_thetas', type=int, default=64, metavar='N',
                         help='number of ECT directions (thetas) used when computing the complexity score')
+    parser.add_argument('--num_steps', type=int, default=None, metavar='N',
+                        help='number of ECT thresholds (default: same as --num_thetas)')
+    # --- multi-scale ECS ---
+    parser.add_argument('--scales', type=int, nargs='+', default=[1],
+                        help='hop radii of the ECS patches, e.g. "--scales 1 2"')
+    parser.add_argument('--scale_mode', type=str, default='single', choices=['single', 'mix', 'diff'],
+                        help="how the per-scale scores are reduced to one gate score: first scale, "
+                             "learned convex mix, or cross-scale difference")
 
     args = parser.parse_args()
+
+    if args.scale_mode == 'mix' and len(args.scales) < 2:
+        parser.error("--scale_mode mix needs at least two --scales")
+    if args.scale_mode == 'diff' and len(args.scales) != 2:
+        parser.error("--scale_mode diff needs exactly two --scales")
 
     # task <-> dataset consistency
     if args.task == 'seg' and args.dataset != 'shapenetpart':

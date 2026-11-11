@@ -60,8 +60,11 @@ def build_transform(num_points, train, from_mesh):
 
 class ModelNet40PyG(Dataset):
     """Wraps torch_geometric ModelNet, returns (pointcloud, ect_features, label)."""
-    def __init__(self, num_points, partition='train', complexity_method='entropy', num_thetas=64):
+    def __init__(self, num_points, partition='train', complexity_method='entropy', num_thetas=64,
+                 num_steps=None, scales=(1,)):
         self.num_thetas = num_thetas
+        self.num_steps = num_steps
+        self.scales = tuple(scales)
         transform = build_transform(num_points, partition == 'train', from_mesh=True)
         self.dataset = ModelNet(root='data/ModelNet40', name='40',
                                 train=(partition == 'train'), transform=transform)
@@ -71,7 +74,8 @@ class ModelNet40PyG(Dataset):
     def __getitem__(self, item):
         data = self.dataset[item]
         pointcloud = data.pos[:self.num_points]         # (N, 3)
-        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas)   # (N,)
+        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas,
+                                                 self.num_steps, self.scales)   # (N,)
         label = data.y                                  # (1,)
         return pointcloud, ect_features, label
 
@@ -84,9 +88,12 @@ class ShapeNetPyG(Dataset):
     ShapeNet (16-category part-segmentation benchmark version from PyG) used for
     shape CLASSIFICATION: label = object category (0..15), not the per-point part labels.
     """
-    def __init__(self, num_points, partition='train', complexity_method='entropy', num_thetas=64):
+    def __init__(self, num_points, partition='train', complexity_method='entropy', num_thetas=64,
+                 num_steps=None, scales=(1,)):
         self.complexity_method = complexity_method
         self.num_thetas = num_thetas
+        self.num_steps = num_steps
+        self.scales = tuple(scales)
         # 'trainval' for training (common practice), 'test' for evaluation
         split = 'trainval' if partition == 'train' else 'test'
         transform = build_transform(num_points, partition == 'train', from_mesh=False)
@@ -97,7 +104,8 @@ class ShapeNetPyG(Dataset):
     def __getitem__(self, item):
         data = self.dataset[item]
         pointcloud = data.pos[:self.num_points]         # (N, 3)
-        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas)   # (N,)
+        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas,
+                                                 self.num_steps, self.scales)   # (N,)
         label = data.category.view(-1)                  # (1,) object category
         return pointcloud, ect_features, label
 
@@ -115,7 +123,8 @@ class ShapeNetPartPyG(ShapeNetPyG):
     def __getitem__(self, item):
         data = self.dataset[item]
         pointcloud = data.pos[:self.num_points]         # (N, 3)
-        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas)   # (N,)  must be aligned with data.pos
+        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas,
+                                                 self.num_steps, self.scales)   # (N,)  must be aligned with data.pos
         category = data.category.view(-1)               # (1,)
         part_labels = data.y[:self.num_points].long()   # (N,)
         return pointcloud, ect_features, category, part_labels
@@ -150,10 +159,13 @@ class DonutPyG(Dataset):
     LABEL_HEADER = ['id', 'split', 'shard', 'genus', 'components']
 
     def __init__(self, num_points, partition='train', task='genus', root='data/DONUT',
-                 fraction=1.0, complexity_method='entropy', num_thetas=64):
+                 fraction=1.0, complexity_method='entropy', num_thetas=64,
+                 num_steps=None, scales=(1,)):
         assert task in self.LABEL_OFFSET, f'Unknown DONUT task: {task}'
         self.complexity_method = complexity_method
         self.num_thetas = num_thetas
+        self.num_steps = num_steps
+        self.scales = tuple(scales)
         if not 0.0 < fraction <= 1.0:
             raise ValueError(f'fraction must be in (0, 1], got {fraction}')
         self.num_points = num_points
@@ -286,7 +298,8 @@ class DonutPyG(Dataset):
         pos = torch.from_numpy(np.load(self.root / 'pcd' / f'{self.ids[item]}.npy'))  # (8192, 3)
         data = self.transform(Data(pos=pos))                       # (num_points, 3)
         pointcloud = data.pos[:self.num_points]                    # (N, 3)
-        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas)  # (N,)
+        ect_features = compute_complexity_score(data, self.complexity_method, self.num_thetas,
+                                                 self.num_steps, self.scales)  # (N,)
         label = torch.tensor([self.labels[item]], dtype=torch.long)  # (1,)
         return pointcloud, ect_features, label
 
@@ -294,9 +307,11 @@ class DonutPyG(Dataset):
         return len(self.ids)
 
 
-def get_dataset(name, partition, num_points, complexity_method, fraction=1.0, num_thetas=64):
+def get_dataset(name, partition, num_points, complexity_method, fraction=1.0, num_thetas=64,
+                num_steps=None, scales=(1,)):
     """fraction (0, 1] only applies to the DONUT datasets (fraction of shards to download/use)."""
-    kw = dict(complexity_method=complexity_method, num_thetas=num_thetas)
+    kw = dict(complexity_method=complexity_method, num_thetas=num_thetas,
+              num_steps=num_steps, scales=scales)
     if name == 'modelnet40':
         return ModelNet40PyG(num_points=num_points, partition=partition, **kw)
     if name == 'shapenet':

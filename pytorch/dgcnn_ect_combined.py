@@ -1,5 +1,4 @@
 
-
 """
 DGCNN + ECT complexity, NODE gate and EDGE gate used simultaneously.
 
@@ -39,6 +38,8 @@ DataParallel). `model.last_lambda` is kept for backward compatibility.
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from scale_reduce import ScaleReducer
 
 GATE_TYPES = ("none", "node", "edge", "both")
 
@@ -121,7 +122,8 @@ class _GatedBackbone(nn.Module):
     """Mixin holding gate bookkeeping shared by the cls and seg models."""
 
     def _setup_gates(self, n_blocks, gate_type, node_gate_all, edge_gate_all,
-                     edge_mode, node_lambda_init, edge_lambda_init, track_diagnostics):
+                     edge_mode, node_lambda_init, edge_lambda_init, track_diagnostics,
+                     num_scales=1, scale_mode="single"):
         assert gate_type in GATE_TYPES, f"gate_type must be one of {GATE_TYPES}"
         self.gate_type = gate_type
         self.node_gate_all = node_gate_all
@@ -130,9 +132,13 @@ class _GatedBackbone(nn.Module):
         self.track_diagnostics = track_diagnostics
         self.diagnostics = {}
         self.n_blocks = n_blocks
+        self.reducer = ScaleReducer(num_scales, scale_mode)   # (B,N,L) -> (B,N)
         # one gate per block; unused ones keep state_dicts compatible across flags
         self.node_gates = nn.ModuleList([NodeGate(node_lambda_init) for _ in range(n_blocks)])
         self.edge_gates = nn.ModuleList([EdgeGate(edge_mode, edge_lambda_init) for _ in range(n_blocks)])
+
+    def _reduce(self, c):
+        return self.reducer(c)
 
     def _node_on(self, b):
         return self.gate_type in ("node", "both") and (b == 0 or self.node_gate_all)
@@ -181,11 +187,13 @@ class _GatedBackbone(nn.Module):
 class DGCNN(_GatedBackbone):
     def __init__(self, args, output_channels=40, gate_type="both",
                  node_gate_all=False, edge_gate_all=False, edge_mode="asymmetric",
-                 node_lambda_init=0.5, edge_lambda_init=1.0, track_diagnostics=False):
+                 node_lambda_init=0.5, edge_lambda_init=1.0, track_diagnostics=False,
+                 num_scales=1, scale_mode="single"):
         super().__init__()
         self.args, self.k = args, args.k
         self._setup_gates(4, gate_type, node_gate_all, edge_gate_all, edge_mode,
-                          node_lambda_init, edge_lambda_init, track_diagnostics)
+                          node_lambda_init, edge_lambda_init, track_diagnostics,
+                          num_scales, scale_mode)
 
         def blk2d(i, o):
             return nn.Sequential(nn.Conv2d(i, o, 1, bias=False), nn.BatchNorm2d(o),
@@ -206,6 +214,7 @@ class DGCNN(_GatedBackbone):
     def forward(self, x, complexity=None):
         """x (B,3,N); complexity (B,N) in [0,1] or None -> (B, output_channels)"""
         B = x.size(0)
+        complexity = self._reduce(complexity)
         if self.track_diagnostics and complexity is not None:
             self.diagnostics = {}
         x1 = self._block(0, x, self.conv1, complexity)
@@ -256,12 +265,13 @@ class DGCNN_Seg(_GatedBackbone):
     def __init__(self, args, num_classes=50, num_categories=16, gate_type="both",
                  node_gate_all=False, edge_gate_all=False, edge_mode="asymmetric",
                  node_lambda_init=0.5, edge_lambda_init=1.0, use_transform=True,
-                 track_diagnostics=False):
+                 track_diagnostics=False, num_scales=1, scale_mode="single"):
         super().__init__()
         self.args, self.k = args, args.k
         self.num_categories = num_categories
         self._setup_gates(3, gate_type, node_gate_all, edge_gate_all, edge_mode,
-                          node_lambda_init, edge_lambda_init, track_diagnostics)
+                          node_lambda_init, edge_lambda_init, track_diagnostics,
+                          num_scales, scale_mode)
         self.transform_net = TransformNet(k=args.k) if use_transform else None
 
         def c2(i, o):
@@ -290,6 +300,7 @@ class DGCNN_Seg(_GatedBackbone):
     def forward(self, x, label=None, complexity=None):
         """x (B,3,N); label (B,num_categories); complexity (B,N)|None -> (B,p,N)"""
         B, _, N = x.size()
+        complexity = self._reduce(complexity)
         if self.track_diagnostics and complexity is not None:
             self.diagnostics = {}
         if self.transform_net is not None:
@@ -317,11 +328,12 @@ class DGCNN_Seg(_GatedBackbone):
 def build_model(task, args, num_classes, num_categories=16, gate_type="both",
                 node_gate_all=False, edge_gate_all=False, edge_mode="asymmetric",
                 node_lambda_init=0.5, edge_lambda_init=1.0, use_transform=True,
-                track_diagnostics=False):
+                track_diagnostics=False, num_scales=1, scale_mode="single"):
     common = dict(gate_type=gate_type, node_gate_all=node_gate_all,
                   edge_gate_all=edge_gate_all, edge_mode=edge_mode,
                   node_lambda_init=node_lambda_init, edge_lambda_init=edge_lambda_init,
-                  track_diagnostics=track_diagnostics)
+                  track_diagnostics=track_diagnostics,
+                  num_scales=num_scales, scale_mode=scale_mode)
     task = task.lower()
     if task in ("cls", "classification"):
         return DGCNN(args, output_channels=num_classes, **common)
@@ -352,4 +364,3 @@ if __name__ == "__main__":
             print(f"{gt:5s} all={all_b!s:5s} cls {tuple(c(x, complexity=g).shape)} "
                   f"seg {tuple(s(x, label, complexity=g).shape)} lambdas={c.lambdas} "
                   f"diag={c.diagnostics}")
-

@@ -63,12 +63,14 @@ def to_numpy(x):
     return np.asarray(x, dtype=np.float32)
 
 
-def reshape_ect(ect_flat, num_thetas):
-    """(N, T*T) -> (N, T, T)   axis1=theta, axis2=t"""
-    return to_numpy(ect_flat).reshape(-1, num_thetas, num_thetas)
+def reshape_ect(ect_flat, num_thetas, num_steps=None):
+    """(N, S*T) -> (N, S, T). axis1 = threshold t, axis2 = direction m
+    (layers/ect.py returns (batch, thresholds, directions))."""
+    num_steps = num_steps or num_thetas
+    return to_numpy(ect_flat).reshape(-1, num_steps, num_thetas)
 
 
-def compute_complexity(ect_flat, num_thetas, method="variance_auc"):
+def compute_complexity(ect_flat, num_thetas, method="variance_auc", num_steps=None):
     """
     Compute per-node scalar complexity score, normalized to [0, 1].
 
@@ -81,23 +83,24 @@ def compute_complexity(ect_flat, num_thetas, method="variance_auc"):
     'entropy'       : Shannon entropy of |ECT| values (normalized)
     """
     n_cols = to_numpy(ect_flat).shape[1]
-    if n_cols != num_thetas ** 2:
+    num_steps = num_steps or num_thetas
+    if n_cols != num_steps * num_thetas:
         raise ValueError(
-            f"ECT has {n_cols} columns but num_thetas={num_thetas} implies "
-            f"{num_thetas ** 2}: compute_local_ect must be called with the same "
-            f"NUM_THETAS that is passed to compute_complexity.")
-    ect_3d = reshape_ect(ect_flat, num_thetas)         # (N, T, T)
+            f"ECT has {n_cols} columns but num_thetas={num_thetas}, num_steps={num_steps} "
+            f"imply {num_steps * num_thetas}: compute_local_ect must be called with the same "
+            f"NUM_THETAS / NUM_STEPS that are passed to compute_complexity.")
+    ect_3d = reshape_ect(ect_flat, num_thetas, num_steps)   # (N, steps, directions)
 
     if method == "variance_auc":
-        var_per_dir = ect_3d.var(axis=2)               # (N, T)
-        scores = var_per_dir.mean(axis=1)              # (N,)
+        var_per_thr = ect_3d.var(axis=2)               # variance across directions, (N, steps)
+        scores = var_per_thr.mean(axis=1)              # AUC over thresholds, (N,)
 
     elif method == "l2_norm":
         scores = np.linalg.norm(to_numpy(ect_flat), axis=1)
 
     elif method == "max_variance":
-        var_per_dir = ect_3d.var(axis=2)
-        scores = var_per_dir.max(axis=1)
+        var_per_thr = ect_3d.var(axis=2)
+        scores = var_per_thr.max(axis=1)
 
     elif method == "entropy":
         arr = np.abs(to_numpy(ect_flat)) + 1e-8

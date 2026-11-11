@@ -17,6 +17,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from scale_reduce import ScaleReducer
+
 
 # ---------------------------------------------------------------------------
 # k-NN / edge-feature construction (device-safe version of model.py's helpers)
@@ -119,11 +121,13 @@ class EdgeGate(nn.Module):
 
 class DGCNN(nn.Module):
     def __init__(self, args, output_channels=40, gate_all_blocks=False,
-                 gate_mode="asymmetric", lambda_init=1.0, track_diagnostics=False):
+                 gate_mode="asymmetric", lambda_init=1.0, track_diagnostics=False,
+                 num_scales=1, scale_mode="single"):
         super().__init__()
         self.args = args
         self.k = args.k
         self.gate_all_blocks = gate_all_blocks
+        self.reducer = ScaleReducer(num_scales, scale_mode)   # (B,N,L) -> (B,N)
         self.gate_mode = gate_mode
         self.track_diagnostics = track_diagnostics
         self.diagnostics = {}
@@ -203,6 +207,7 @@ class DGCNN(nn.Module):
                     plain, ungated DGCNN baseline (no weighting applied anywhere).
         """
         batch_size = x.size(0)
+        complexity = self.reducer(complexity)
         use_gate = complexity is not None
         if self.track_diagnostics and use_gate:
             self.diagnostics = {}
@@ -311,12 +316,14 @@ class DGCNN_Seg(nn.Module):
 
     def __init__(self, args, num_classes=50, num_categories=16,
                  gate_all_blocks=False, use_transform=True,
-                 gate_mode="asymmetric", lambda_init=1.0, track_diagnostics=False):
+                 gate_mode="asymmetric", lambda_init=1.0, track_diagnostics=False,
+                 num_scales=1, scale_mode="single"):
         super().__init__()
         self.args = args
         self.k = args.k
         self.num_categories = num_categories
         self.gate_all_blocks = gate_all_blocks
+        self.reducer = ScaleReducer(num_scales, scale_mode)   # (B,N,L) -> (B,N)
         self.gate_mode = gate_mode
         self.track_diagnostics = track_diagnostics
         self.diagnostics = {}
@@ -403,6 +410,7 @@ class DGCNN_Seg(nn.Module):
 
     def forward(self, x, label=None, complexity=None):
         B, _, N = x.size()
+        complexity = self.reducer(complexity)
         use_gate = complexity is not None
         if self.track_diagnostics and use_gate:
             self.diagnostics = {}
@@ -438,19 +446,22 @@ class DGCNN_Seg(nn.Module):
 
 def build_model(task, args, num_classes, num_categories=16,
                 gate_all_blocks=False, use_transform=True,
-                gate_mode="asymmetric", lambda_init=1.0, track_diagnostics=False):
+                gate_mode="asymmetric", lambda_init=1.0, track_diagnostics=False,
+                num_scales=1, scale_mode="single"):
     """task: "cls" or "seg".  use_transform / num_categories: seg only."""
     task = task.lower()
     if task in ("cls", "classification"):
         return DGCNN(args, output_channels=num_classes,
                      gate_all_blocks=gate_all_blocks, gate_mode=gate_mode,
-                     lambda_init=lambda_init, track_diagnostics=track_diagnostics)
+                     lambda_init=lambda_init, track_diagnostics=track_diagnostics,
+                     num_scales=num_scales, scale_mode=scale_mode)
     if task in ("seg", "segmentation"):
         return DGCNN_Seg(args, num_classes=num_classes,
                          num_categories=num_categories,
                          gate_all_blocks=gate_all_blocks,
                          use_transform=use_transform, gate_mode=gate_mode,
-                         lambda_init=lambda_init, track_diagnostics=track_diagnostics)
+                         lambda_init=lambda_init, track_diagnostics=track_diagnostics,
+                         num_scales=num_scales, scale_mode=scale_mode)
     raise ValueError("unknown task '%s' (expected 'cls' or 'seg')" % task)
 
 

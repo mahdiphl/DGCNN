@@ -72,13 +72,32 @@ def get_complexity(args, ect_features, device):
 
 def get_lambda(args, model):
     """
-    Current edge-gate lambda (None if ungated / pointnet / symmetric gate).
-    DGCNN.last_lambda is a property reading the live nn.Parameter, so this is
-    correct even with >1 GPU under DataParallel.
+    Gate diagnostics to log, or None (ungated / pointnet):
+      'lambda' : edge-gate coupling (live nn.Parameter via a property, so it is correct
+                 under DataParallel; None for the symmetric MLP gate)
+      'alpha'  : scale weights, only with --scale_mode mix
     """
     if not args.use_gate or args.model != 'dgcnn':
         return None
-    return getattr(model.module, 'last_lambda', None)
+    m = getattr(model, 'module', model)
+    out = {}
+    lam = getattr(m, 'last_lambda', None)
+    if lam is not None:
+        out['lambda'] = lam
+    red = getattr(m, 'reducer', None)
+    if red is not None and red.alphas is not None:
+        out['alpha'] = red.alphas
+    return out or None
+
+
+def format_lam(lam):
+    if lam is None:
+        return ''
+    parts = []
+    for k, v in lam.items():
+        parts.append(f"{k}=" + ('[' + ','.join('%.3f' % a for a in v) + ']' if isinstance(v, list)
+                                else '%.4f' % v))
+    return ' '.join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +232,7 @@ def run_epoch(args, model, loader, device, opt=None, desc=''):
                 postfix['lr'] = f'{opt.param_groups[0]["lr"]:.6f}'
                 lam = get_lambda(args, model)
                 if lam is not None:
-                    postfix['lambda'] = f'{lam:.4f}'
+                    postfix['gate'] = format_lam(lam)
             bar.set_postfix(**postfix)
 
     true_all = np.concatenate(true_all)
@@ -241,7 +260,7 @@ def fmt(tag, epoch, s, task, lam=None):
             tag, epoch, s['loss'], tag.lower(), s['acc'], tag.lower(), s['avg_acc'],
             tag.lower(), s['miou'], tag.lower(), s['class_miou'])
     if lam is not None:
-        out += ', lambda: %.6f' % lam
+        out += ', gate: ' + format_lam(lam)
     return out
 
 
@@ -251,15 +270,19 @@ def make_model(args, device):
     return build_model(args.task, args,
                        num_classes=args.num_classes,
                        num_categories=SEG_NUM_CATEGORIES,
-                       gate_all_blocks=args.gate_all_blocks).to(device)
+                       gate_all_blocks=args.gate_all_blocks,
+                       num_scales=len(args.scales),
+                       scale_mode=args.scale_mode).to(device)
 
 
 def train(args, io):
     train_loader = DataLoader(get_dataset(args.dataset, 'train', args.num_points, args.complexity_method,
-                                          args.donut_fraction, args.num_thetas), num_workers=8,
+                                          args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)), num_workers=8,
                               batch_size=args.batch_size, shuffle=True, drop_last=True)
     test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
-                                         args.donut_fraction, args.num_thetas), num_workers=8,
+                                         args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)), num_workers=8,
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -305,7 +328,8 @@ def train(args, io):
 
 def test(args, io):
     test_loader = DataLoader(get_dataset(args.dataset, 'test', args.num_points, args.complexity_method,
-                                         args.donut_fraction, args.num_thetas),
+                                         args.donut_fraction, args.num_thetas,
+                                          num_steps=args.num_steps, scales=tuple(args.scales)),
                              batch_size=args.test_batch_size, shuffle=True, drop_last=False)
 
     device = torch.device("cuda" if args.cuda else "cpu")
@@ -383,10 +407,22 @@ if __name__ == "__main__":
                         help='how the ECT is reduced to a per-point complexity score in [0, 1]')
     parser.add_argument('--num_thetas', type=int, default=64, metavar='N',
                         help='number of ECT directions (thetas) used when computing the complexity score')
+    parser.add_argument('--num_steps', type=int, default=None, metavar='N',
+                        help='number of ECT thresholds (default: same as --num_thetas)')
+    # --- multi-scale ECS ---
+    parser.add_argument('--scales', type=int, nargs='+', default=[1],
+                        help='hop radii of the ECS patches, e.g. "--scales 1 2"')
+    parser.add_argument('--scale_mode', type=str, default='single', choices=['single', 'mix', 'diff'],
+                        help="how the per-scale scores are reduced to one gate score: first scale, "
+                             "learned convex mix, or cross-scale difference")
 
     args = parser.parse_args()
 
     # task <-> dataset consistency
+    if args.scale_mode == 'mix' and len(args.scales) < 2:
+        parser.error("--scale_mode mix needs at least two --scales")
+    if args.scale_mode == 'diff' and len(args.scales) != 2:
+        parser.error("--scale_mode diff needs exactly two --scales")
     if args.task == 'seg' and args.model != 'dgcnn':
         parser.error("--task seg is only implemented for --model dgcnn")
     if args.task == 'seg' and args.dataset != 'shapenetpart':

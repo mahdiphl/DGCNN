@@ -1,5 +1,4 @@
 
-
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
@@ -28,6 +27,8 @@ for the "did the network reject the signal" diagnostic.
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from scale_reduce import ScaleReducer
 
 
 # ==========================================================================
@@ -132,7 +133,8 @@ class TransformNet(nn.Module):
 # classification (unchanged from your implementation)
 # ==========================================================================
 class DGCNN(nn.Module):
-    def __init__(self, args, output_channels=40, gate_all_blocks: bool = False):
+    def __init__(self, args, output_channels=40, gate_all_blocks: bool = False,
+                 num_scales: int = 1, scale_mode: str = 'single'):
         super().__init__()
         self.args = args
         self.k = args.k
@@ -164,6 +166,7 @@ class DGCNN(nn.Module):
         self.linear3 = nn.Linear(256, output_channels)
 
         self.gate = ComplexityGate(init_lambda=0.5)
+        self.reducer = ScaleReducer(num_scales, scale_mode)   # (B,N,L) -> (B,N)
         self.last_lambda = None
 
     def forward(self, x, complexity=None):
@@ -172,6 +175,7 @@ class DGCNN(nn.Module):
         returns: (B, output_channels)
         """
         batch_size = x.size(0)
+        complexity = self.reducer(complexity)
         use_gate = complexity is not None
 
         if use_gate:
@@ -224,7 +228,8 @@ class DGCNN_Seg(nn.Module):
     """
 
     def __init__(self, args, num_classes=50, num_categories=16,
-                 gate_all_blocks: bool = False, use_transform: bool = True):
+                 gate_all_blocks: bool = False, use_transform: bool = True,
+                 num_scales: int = 1, scale_mode: str = 'single'):
         super().__init__()
         self.args = args
         self.k = args.k
@@ -280,6 +285,7 @@ class DGCNN_Seg(nn.Module):
         self.conv8 = nn.Conv1d(128, num_classes, kernel_size=1, bias=True)
 
         self.gate = ComplexityGate(init_lambda=0.5)
+        self.reducer = ScaleReducer(num_scales, scale_mode)   # (B,N,L) -> (B,N)
         self.last_lambda = None
 
     def forward(self, x, label=None, complexity=None):
@@ -289,6 +295,7 @@ class DGCNN_Seg(nn.Module):
         returns: (B, num_classes, N)
         """
         B, _, N = x.size()
+        complexity = self.reducer(complexity)
         use_gate = complexity is not None
 
         if self.transform_net is not None:
@@ -332,7 +339,8 @@ class DGCNN_Seg(nn.Module):
 # factory
 # ==========================================================================
 def build_model(task, args, num_classes, num_categories=16,
-                gate_all_blocks=False, use_transform=True):
+                gate_all_blocks=False, use_transform=True,
+                num_scales=1, scale_mode='single'):
     """
     task: "cls" or "seg"
     num_classes: number of object classes (cls) or per-point part/semantic labels (seg)
@@ -341,12 +349,14 @@ def build_model(task, args, num_classes, num_categories=16,
     task = task.lower()
     if task in ("cls", "classification"):
         return DGCNN(args, output_channels=num_classes,
-                     gate_all_blocks=gate_all_blocks)
+                     gate_all_blocks=gate_all_blocks,
+                     num_scales=num_scales, scale_mode=scale_mode)
     if task in ("seg", "segmentation"):
         return DGCNN_Seg(args, num_classes=num_classes,
                          num_categories=num_categories,
                          gate_all_blocks=gate_all_blocks,
-                         use_transform=use_transform)
+                         use_transform=use_transform,
+                         num_scales=num_scales, scale_mode=scale_mode)
     raise ValueError(f"unknown task '{task}' (expected 'cls' or 'seg')")
 
 

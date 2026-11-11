@@ -41,6 +41,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from scale_reduce import ScaleReducer
+
 
 # ---------------------------------------------------------------------------
 # kNN / edge features (returns idx so the edge gate reuses the same graph)
@@ -142,8 +144,9 @@ class _CombinedGatingMixin:
                      use_edge_gate, use_nested_gate, edge_all_blocks,
                      nested_all_blocks, gate_mode, lambda_init,
                      nested_alpha, learned_nested_gate, edge_on_extra,
-                     track_diagnostics):
+                     track_diagnostics, num_scales=1, scale_mode="single"):
         self.block_names = list(block_names)
+        self.reducer = ScaleReducer(num_scales, scale_mode)   # (B,N,L) -> (B,N)
         self.use_edge_gate = use_edge_gate
         self.use_nested_gate = use_nested_gate
         self.gate_mode = gate_mode
@@ -236,6 +239,9 @@ class _CombinedGatingMixin:
         self.last_gates[name] = g.squeeze(1)
         return (1 - g) * u + g * v
 
+    def _reduce(self, c):
+        return self.reducer(c)
+
     def _reset_state(self, complexity):
         if complexity is not None:
             self.last_gates = {}
@@ -247,7 +253,7 @@ _GATING_KW = dict(gate_all_blocks=False, use_edge_gate=True, use_nested_gate=Tru
                   edge_all_blocks=None, nested_all_blocks=None,
                   gate_mode="asymmetric", lambda_init=1.0, nested_alpha=4.0,
                   learned_nested_gate=False, edge_on_extra=False,
-                  track_diagnostics=False)
+                  track_diagnostics=False, num_scales=1, scale_mode="single")
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +293,7 @@ class DGCNN(_CombinedGatingMixin, nn.Module):
     def forward(self, x, complexity=None):
         """x (B, 3, N); complexity (B, N) in [0, 1] or None (plain DGCNN)."""
         B = x.size(0)
+        complexity = self._reduce(complexity)
         self._reset_state(complexity)
 
         x1 = self._block(x, self.conv1, 'conv1', complexity)
@@ -378,6 +385,7 @@ class DGCNN_Seg(_CombinedGatingMixin, nn.Module):
 
     def forward(self, x, label=None, complexity=None):
         B, _, N = x.size()
+        complexity = self._reduce(complexity)
         self._reset_state(complexity)
 
         if self.transform_net is not None:
